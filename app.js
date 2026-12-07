@@ -110,9 +110,9 @@ function ticketRanges(session) {
   const count = session.ids.length;
   const size = session.ticketSize;
   let lengths = session.ticketLengths;
-  if (!Array.isArray(lengths) || !lengths.every(n => Number.isInteger(n) && n > 0 && n <= 10) ||
+  if (!Array.isArray(lengths) || !lengths.every(n => Number.isInteger(n) && n > 0 && n <= count) ||
       lengths.reduce((sum, n) => sum + n, 0) !== count) {
-    const uniform = Number.isInteger(size) && size > 0 && size <= 10 && count % size === 0 ? size : 1;
+    const uniform = Number.isInteger(size) && size > 0 && count % size === 0 ? size : 1;
     lengths = Array(count / uniform).fill(uniform);
   }
   let start = 0;
@@ -717,9 +717,7 @@ function examSetup(sel) {
   return intro + '<form class="contentcard setup" id="examform">' +
     '<label class="field">Формат<select name="category"><option value="">Экзамен по меню точки</option>' +
     (options.length ? '<optgroup label="Тренировка по одной категории">' + options.join("") + '</optgroup>' : '') +
-    '</select></label><label class="field"><span id="exam-count-label">Количество билетов</span><select name="length">' +
-    [1,2,3,4,5].map(n => '<option value="' + n + '">' + n + '</option>').join("") +
-    '</select></label><div id="available"></div><button class="primary" type="submit">' + icon("play") +
+    '</select></label><div id="practice-length" hidden></div><div id="available"></div><button class="primary" type="submit">' + icon("play") +
     (ongoing ? "Начать новый экзамен" : "Начать") + '</button></form></div>';
 }
 function shuffle(a) {
@@ -732,7 +730,7 @@ function shuffle(a) {
 function openExam(ids, slots = null, selectedVenue = venueId) {
   const members = venueSets.get(selectedVenue);
   if (!members || !ids.length || !ids.every(id => members.has(id))) return;
-  progress.session = { ids, index: 0, venue: selectedVenue, ticketSize: slots?.length || 1, slots, scores: [], revealed: false, mask: 0, verdict: null };
+  progress.session = { ids, index: 0, venue: selectedVenue, ticketSize: ids.length, slots, scores: [], revealed: false, mask: 0, verdict: null };
   save();
   goto("/exam/ticket");
 }
@@ -742,8 +740,8 @@ function startExam(pool, n, selectedVenue = venueId) {
   const ids = shuffle([...new Set(pool.map(currentBottleId).filter(id => members.has(id)))]).slice(0, n);
   openExam(ids, null, selectedVenue);
 }
-function startMenuExam(assortment, count, allowPartial) {
-  if (!venueSets.has(venueId) || !Number.isInteger(count) || count < 1 || count > 5) return;
+function startMenuExam(assortment, allowPartial) {
+  if (!venueSets.has(venueId)) return;
   const menuExam = venues.find(v => v.id === venueId)?.menuExam;
   if (menuExam) {
     const {tickets, slots} = menuExam;
@@ -752,44 +750,34 @@ function startMenuExam(assortment, count, allowPartial) {
         !order.every(i => Number.isInteger(i) && i >= 0 && i < tickets.length)) {
       order = shuffle(tickets.map((_, i) => i));
     }
-    const ids = [];
-    for (let i = 0; i < count; i++) {
-      const next = order.shift();
-      ids.push(...tickets[next]);
-      order.push(next);
-    }
-    progress.jacksonOrder = order;
-    openExam(ids, slots);
+    const [next, ...remaining] = order;
+    progress.jacksonOrder = [...remaining, next];
+    openExam([...tickets[next]], slots);
     return;
   }
   const groups = examPools(assortment);
   if (!allowPartial && groups.some(g => g.pool.length < g.count)) return;
-  const uses = new Map();
+  const chosen = new Set();
   const ids = [];
-  for (let ticket = 0; ticket < count; ticket++) {
-    const chosen = new Set();
-    for (const group of groups) {
-      // Draw the least-used bottles first. Shuffle ties so the next exam is fresh.
-      const candidates = shuffle(group.pool.filter(item => !chosen.has(item.id)));
-      candidates.sort((a, b) => (uses.get(a.id) || 0) - (uses.get(b.id) || 0));
-      let draw = candidates;
-      if (group.key === "spirits") {
-        const kinds = new Set();
-        const diverse = candidates.filter(item => {
-          if (kinds.has(item.category)) return false;
-          kinds.add(item.category);
-          return true;
-        });
-        draw = [...diverse, ...candidates.filter(item => !diverse.includes(item))];
-      }
-      for (const item of draw.slice(0, group.count)) {
-        ids.push(item.id);
-        chosen.add(item.id);
-        uses.set(item.id, (uses.get(item.id) || 0) + 1);
-      }
+  const slots = [];
+  for (const group of groups) {
+    const candidates = shuffle(group.pool.filter(item => !chosen.has(item.id)));
+    let draw = candidates;
+    if (group.key === "spirits") {
+      const kinds = new Set();
+      const diverse = candidates.filter(item => {
+        if (kinds.has(item.category)) return false;
+        kinds.add(item.category);
+        return true;
+      });
+      draw = [...diverse, ...candidates.filter(item => !diverse.includes(item))];
+    }
+    for (const item of draw.slice(0, group.count)) {
+      ids.push(item.id);
+      slots.push(group.key);
+      chosen.add(item.id);
     }
   }
-  const slots = groups.flatMap(g => Array(Math.min(g.count, g.pool.length)).fill(g.key));
   openExam(ids, slots);
 }
 function answerParts(item) {
@@ -938,34 +926,38 @@ function setOffline(t) {
   const a = document.querySelector("#offline-state");
   if (a) a.textContent = t;
 }
-function updateLength() {
+function updateExamForm() {
   const f = document.querySelector("#examform");
   if (!f) return;
   const cat = f.elements.category.value;
-  const count = Number(f.elements.namedItem("length").value);
   const assortment = examAssortment();
   const available = f.querySelector("#available");
   const button = f.querySelector('button[type="submit"]');
   const menuExam = venues.find(v => v.id === venueId)?.menuExam;
-  f.querySelector("#exam-count-label").textContent = cat ? "Количество позиций" : menuExam ? "Билетов в этой попытке" : "Количество билетов";
+  const practiceLength = f.querySelector("#practice-length");
+  practiceLength.hidden = !cat;
   if (cat) {
-    const n = Math.min(count, assortment.filter(i => i.category === cat).length);
+    if (!practiceLength.firstElementChild) {
+      practiceLength.innerHTML = '<label class="field">Количество позиций<select name="positions">' +
+        [1,2,3,4,5].map(n => '<option>' + n + '</option>').join("") + '</select></label>';
+    }
+    const n = Math.min(Number(f.elements.positions.value), assortment.filter(i => i.category === cat).length);
     available.innerHTML = '<p class="small">В тренировке ' + plural(n) + '.</p>';
     button.disabled = !n;
     return;
   }
+  practiceLength.replaceChildren();
   const groups = menuExam ? examGroups.map(g => ({...g, count: menuExam.slots.filter(key => key === g.key).length})).filter(g => g.count) : examPools(assortment);
   const size = menuExam ? menuExam.slots.length : groups.reduce((sum, g) => sum + Math.min(g.count, g.pool.length), 0);
   const limited = menuExam ? [] : groups.filter(g => g.count > g.pool.length);
   const allowPartial = !!f.elements.partial?.checked;
   const shortage = limited.map(g => esc(g.name) + ' (' + g.pool.length + ' из ' + g.count + ')').join(' · ');
-  available.innerHTML = '<p>В каждом билете</p><ul class="exam-composition">' +
+  available.innerHTML = '<p>Состав билета</p><ul class="exam-composition">' +
     groups.map(g => '<li>' + g.count + ' × ' + esc(g.name) + '</li>').join('') + '</ul>' +
     (limited.length ? '<div class="note">В меню недостаточно позиций для полного билета. ' + shortage +
       '.</div>' + (size ? '<label class="exam-partial"><input type="checkbox" name="partial" ' +
-      (allowPartial ? 'checked' : '') + '> Составить сокращённые билеты по доступным позициям</label>' : '') : '') +
-    '<p class="small">' + (menuExam ? 'В этой попытке ' : plural(count, ["билет","билета","билетов"]) + ' · всего ') +
-    plural(count * size) + '.</p>';
+      (allowPartial ? 'checked' : '') + '> Составить сокращённый билет по доступным позициям</label>' : '') : '') +
+    '<p class="small">В билете ' + plural(size) + '.</p>';
   button.disabled = !size || (!!limited.length && !allowPartial);
 }
 function render(toTop = false) {
@@ -999,7 +991,7 @@ function render(toTop = false) {
   app.innerHTML = html;
   markNav(p);
   document.title = kind ? (app.querySelector("h1")?.textContent || "Каталог") + " · Барная полка" : "Барная полка";
-  updateLength();
+  updateExamForm();
   setOffline(offlineState);
   if (memoryOnly && !app.querySelector(".memory-note"))
     app.insertAdjacentHTML(
@@ -1114,7 +1106,7 @@ document.addEventListener("change", (e) => {
   }
   if (e.target.name === "partial" && e.target.form?.id === "examform") {
     e.target.form.querySelector('button[type="submit"]').disabled = !e.target.checked;
-  } else if (e.target.closest("#examform")) updateLength();
+  } else if (e.target.closest("#examform")) updateExamForm();
 });
 document.addEventListener("input", (e) => {
   if (e.target.id === "lookup") {
@@ -1127,10 +1119,9 @@ document.addEventListener("submit", (e) => {
     e.preventDefault();
     const f = e.target.elements;
     const cat = f.category.value;
-    const n = Number(f.namedItem("length").value);
     const assortment = examAssortment();
-    if (cat) startExam(assortment.filter(i => i.category === cat).map(i => i.id), n);
-    else startMenuExam(assortment, n, !!f.partial?.checked);
+    if (cat) startExam(assortment.filter(i => i.category === cat).map(i => i.id), Number(f.positions.value));
+    else startMenuExam(assortment, !!f.partial?.checked);
   }
 });
 window.addEventListener("hashchange", () => render(true));
