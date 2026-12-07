@@ -18,10 +18,13 @@ function examBeerFormats(item, selectedVenue = venueId) {
     .map(v => v.service?.[item.id]).filter(Boolean);
   return [...new Set(formats.length ? formats : [venueData.metadata[item.id]?.serve].filter(Boolean))];
 }
-function venueSelector() {
+function venueSelector(requireVenue = false, choices = venues) {
+  const selected = choices.some(v => v.id === venueId);
+  const empty = requireVenue
+    ? (selected ? '' : '<option value="" disabled selected>Выбери точку</option>')
+    : '<option value="">Все точки</option>';
   return '<label class="venue-select"><span>Точка</span><select data-venue>' +
-    '<option value="">Все точки</option>' +
-    venues.map(v => '<option value="' + esc(v.id) + '"' + (v.id === venueId ? ' selected' : '') + '>' +
+    empty + choices.map(v => '<option value="' + esc(v.id) + '"' + (v.id === venueId ? ' selected' : '') + '>' +
       esc(v.name) + '</option>').join('') + '</select></label>';
 }
 document.addEventListener("change", event => {
@@ -144,7 +147,7 @@ function restoreSession(s) {
     if (ids.length > before) ticketLengths.push(ids.length - before);
   }
   if (!ids.length) return null;
-  return {...s, ids, ticketLengths, questionSlots, venue: s.venue ?? venueId,
+  return {...s, ids, ticketLengths, questionSlots, venue: s.venue ?? '',
     mask: Number.isInteger(s.mask) ? s.mask & 31 : 0,
     verdict: ["pass", "fail"].includes(s.verdict) ? s.verdict : null};
 }
@@ -599,19 +602,21 @@ function loadLocalPhotos() {
   } catch {}
 }
 function review() {
-  const list = progress.review.map((id) => idMap.get(id)).filter(Boolean);
+  const members = venueSets.get(venueId);
+  const list = progress.review.map((id) => idMap.get(id)).filter(item => item && (!members || members.has(item.id)));
   return (
     crumb("Повторение") +
     '<h1 class="title">Повторение</h1><p class="pagelead">Здесь собраны бутылки, которые ты сохранил, и билеты с пропущенными пунктами ответа.</p>' +
+    (progress.review.length ? venueSelector(true) : '') +
     (list.length
-      ? '<div class="actions repeatnote"><button class="primary" data-action="repeat-exam">' +
+      ? '<div class="actions repeatnote"><button class="primary" data-action="repeat-exam"' + (members ? '' : ' disabled') + '>' +
         icon("play") +
         'Проверить себя</button><span class="small">' +
         plural(list.length) +
         '</span></div><div class="grid">' +
         list.map(product).join("") +
         "</div>"
-      : '<div class="empty"><h2 class="subtitle">Полка пока пуста</h2><p class="muted">Открой карточку и нажми «В повторение», чтобы вернуться к ней позже.</p><a class="secondary" href="#/">Открыть каталог</a></div>')
+      : '<div class="empty"><h2 class="subtitle">' + (progress.review.length ? 'Для этой точки пока нет сохранённых позиций' : 'Полка пока пуста') + '</h2><p class="muted">Открой карточку и нажми «В повторение», чтобы вернуться к ней позже.</p><a class="secondary" href="#/">Открыть каталог</a></div>')
   );
 }
 function norm(s) {
@@ -679,7 +684,7 @@ function examGroup(item) {
   if (category === "wine") return window.VENUE_DATA?.metadata?.[item.id]?.color;
 }
 function examAssortment() {
-  return activeVenueItems().filter(i => !window.VENUE_DATA?.metadata?.[i.id]?.nonAlcoholic);
+  return venueSets.has(venueId) ? activeVenueItems().filter(i => !venueData.metadata[i.id]?.nonAlcoholic) : [];
 }
 function examPools(assortment) {
   const byGroup = new Map(examGroups.map(group => [group.key, []]));
@@ -703,11 +708,13 @@ function examSetup(sel) {
   const options = Object.values(categories).filter(c => localItems.some(i => i.category === c.id)).map(c =>
     '<option value="' + esc(c.id) + '" ' + (sel === c.id ? "selected" : "") + '>' + esc(c.name) + '</option>'
   );
-  return '<div class="narrow">' + crumb("Экзамен") +
+  const intro = '<div class="narrow">' + crumb("Экзамен") +
     '<h1 class="title">Устный экзамен</h1><p class="pagelead">Ответь вслух по каждой позиции. После ответа экзаменатор открывает разбор и отмечает, какие пункты прозвучали.</p>' +
     (session ? '<div class="note"><a class="quiet" href="#/exam/ticket">' +
       (ongoing ? "Продолжить начатый экзамен" : "Открыть последний результат") + '</a></div>' : "") +
-    venueSelector() + '<form class="contentcard setup" id="examform">' +
+    venueSelector(true);
+  if (!venueSets.has(venueId)) return intro + '</div>';
+  return intro + '<form class="contentcard setup" id="examform">' +
     '<label class="field">Формат<select name="category"><option value="">Экзамен по меню точки</option>' +
     (options.length ? '<optgroup label="Тренировка по одной категории">' + options.join("") + '</optgroup>' : '') +
     '</select></label><label class="field"><span id="exam-count-label">Количество билетов</span><select name="length">' +
@@ -722,18 +729,21 @@ function shuffle(a) {
   }
   return a;
 }
-function openExam(ids, slots = null) {
-  if (!ids.length) return;
-  progress.session = { ids, index: 0, venue: venueId, ticketSize: slots?.length || 1, slots, scores: [], revealed: false, mask: 0, verdict: null };
+function openExam(ids, slots = null, selectedVenue = venueId) {
+  const members = venueSets.get(selectedVenue);
+  if (!members || !ids.length || !ids.every(id => members.has(id))) return;
+  progress.session = { ids, index: 0, venue: selectedVenue, ticketSize: slots?.length || 1, slots, scores: [], revealed: false, mask: 0, verdict: null };
   save();
   goto("/exam/ticket");
 }
-function startExam(pool, n) {
-  const ids = shuffle([...new Set(pool.map(currentBottleId).filter(Boolean))]).slice(0, n);
-  openExam(ids);
+function startExam(pool, n, selectedVenue = venueId) {
+  const members = venueSets.get(selectedVenue);
+  if (!members) return;
+  const ids = shuffle([...new Set(pool.map(currentBottleId).filter(id => members.has(id)))]).slice(0, n);
+  openExam(ids, null, selectedVenue);
 }
 function startMenuExam(assortment, count, allowPartial) {
-  if (!Number.isInteger(count) || count < 1 || count > 5) return;
+  if (!venueSets.has(venueId) || !Number.isInteger(count) || count < 1 || count > 5) return;
   const menuExam = venues.find(v => v.id === venueId)?.menuExam;
   if (menuExam) {
     const {tickets, slots} = menuExam;
@@ -873,6 +883,19 @@ function grade() {
 function missedBottles(session) {
   return session.ids.filter((id, i) => idMap.has(id) && session.scores[i] !== 31);
 }
+function practiceSetup(bottleId) {
+  const session = progress.session;
+  const item = idMap.get(currentBottleId(bottleId));
+  const ids = bottleId ? (item ? [item.id] : []) : (session ? missedBottles(session) : []);
+  const choices = venues.filter(v => ids.some(id => venueSets.get(v.id).has(id)));
+  if (!choices.length) return examSetup('');
+  const count = new Set(ids.filter(id => venueSets.get(venueId)?.has(id))).size;
+  const action = item ? 'data-test-one="' + esc(item.id) + '"' : 'data-action="start-retry"';
+  return '<div class="narrow">' + crumb("Экзамен") + '<h1 class="title">' +
+    (item ? esc(item.name) : 'Повторить сложные позиции') + '</h1>' + venueSelector(true, choices) +
+    (count ? '<p class="small">В тренировке ' + plural(count) + '.</p>' : '') +
+    '<button class="primary" ' + action + (count ? '' : ' disabled') + '>Начать</button></div>';
+}
 function results(s) {
   const total = s.scores.reduce((sum, mask) => sum + bits(mask), 0);
   const max = s.ids.length * labels.length;
@@ -947,7 +970,7 @@ function updateLength() {
 }
 function render(toTop = false) {
   const p = currentPath(),
-    [kind, id] = p.split("/").filter(Boolean);
+    [kind, id, bottleId] = p.split("/").filter(Boolean);
   let html;
   if (!kind) html = home();
   else if (kind === "category" && categories[id])
@@ -959,8 +982,11 @@ function render(toTop = false) {
   } else if (kind === "bottle" && retiredBottles.has(id)) {
     html = '<div class="empty"><h1 class="subtitle">Позиция удалена из меню</h1><a class="quiet" href="#/">К каталогу</a></div>';
   }
-  else if (kind === "exam")
-    html = id === "ticket" ? examTicket() : examSetup(id);
+  else if (kind === "exam") {
+    if (id === "ticket") html = examTicket();
+    else if (id === "retry" || (id === "one" && bottleId)) html = practiceSetup(bottleId);
+    else html = examSetup(id);
+  }
   else if (kind === "review") html = review();
   else if (kind === "search") html = searchPage();
   else if (kind === "install") html = installPage();
@@ -1041,19 +1067,19 @@ document.addEventListener("click", (e) => {
     return;
   }
   if (d.testOne) {
-    startExam([d.testOne], 1);
+    if (venueSets.get(venueId)?.has(d.testOne)) startExam([d.testOne], 1);
+    else goto('/exam/one/' + d.testOne);
     return;
   }
   if (d.action === "repeat-exam") {
     startExam(progress.review, Math.min(5, progress.review.length));
     return;
   }
-  if (d.action === "retry") {
+  if (d.action === "retry" || d.action === "start-retry") {
     const s = progress.session;
-    startExam(
-      missedBottles(s),
-      s.ids.length,
-    );
+    if (!s) return;
+    if (d.action === "retry" && !venueSets.has(s.venue)) goto('/exam/retry');
+    else startExam(missedBottles(s), s.ids.length, d.action === "retry" ? s.venue : venueId);
     return;
   }
   if (d.action === "reveal") {
