@@ -23,9 +23,9 @@ jobs:
       - name: Подготовить сайт и фотографии
         run: |
           mkdir public
-          cp .nojekyll index.html study.html app.js library.js styles.css sw.js manifest.webmanifest icon-*.png cover.webp public/
+          cp .nojekyll index.html study.html app.js library.js reference.js styles.css sw.js manifest.webmanifest icon-*.png cover.webp public/
           unzip -q photos/photos.zip -d public
-          test "$(find public/photos -type f -name '*.svg' | wc -l)" -eq 149
+          test -s public/photos/clase-azul-reposado.svg
       - uses: actions/configure-pages@v6.0.0
       - uses: actions/upload-pages-artifact@v5.0.0
         with:

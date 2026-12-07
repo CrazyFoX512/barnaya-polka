@@ -1295,3 +1295,36 @@ main:focus {
 .photo-tools { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .photo-tools h2 { font-size: 1.15rem; margin: 0; }
 #photo-viewer img { flex: 1 1 0; min-height: 0; width: 100%; object-fit: contain; }
+
+.venue-select {display:inline-flex;align-items:center;gap:12px;margin:12px 0;color:var(--sub);font-weight:600}
+.venue-select select {appearance:auto;min-height:44px;background:#1d3028;color:#f5eede;border:1px solid #576453;border-radius:8px;padding:8px 14px;font:inherit;max-width:100%}
+.book-note {margin:16px 0 20px;line-height:1.55}
+.book-note h3,.agave-list dt {color:var(--ink);font-weight:650;margin-bottom:5px}
+.book-note p {margin:0 0 4px}
+.book-note small {color:var(--sub);font-size:.84em}
+.book-note a,.reading a,.note a,.bottomline a {text-decoration:underline;text-underline-offset:3px}
+.reading {margin:12px 0;padding:14px 16px;border:1px solid #425449;border-radius:10px;background:#17271f}
+.reading summary {cursor:pointer;font-weight:650}
+.agave-list dd {margin:0 0 14px;line-height:1.5}
+.bottomline {flex-wrap:wrap}
+
+.exam-composition {
+  padding-left: 1.3rem;
+  color: var(--sub);
+  line-height: 1.65;
+}
+.exam-partial {
+  display: flex;
+  align-items: flex-start;
+  gap: .55rem;
+  padding: .8rem 0;
+  cursor: pointer;
+}
+.exam-partial input { accent-color: var(--gold); margin-top: .25rem; }
+.exam-percent { color: var(--gold); font: normal 3.2rem/1.1 var(--display); }
+.exam-breakdown { border-top: 1px solid var(--line); }
+.exam-breakdown summary { cursor: pointer; padding: .75rem 0; }
+.exam-verdict { font-weight: 600; }
+button[data-verdict][aria-pressed="true"] { border-color: var(--gold); color: var(--gold); }
+
+.label-candidate img { width: 42px; height: 66px; object-fit: contain; vertical-align: middle; margin: 0 .55rem .25rem 0; }
