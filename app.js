@@ -1,12 +1,50 @@
 "use strict";
 
 const { categories, items } = window.CATALOG;
+const venueData = window.VENUE_DATA;
+categories.chacha = {id:"chacha",name:"Чача",family:1,tone:"#68704b",sources:[],cover:"chacha-askaneli-premium"};
+items.push(...venueData.items);
+const venues = venueData.venues;
+let venueId = "";
+try { venueId = localStorage.getItem("bar-shelf.venue") || ""; } catch {}
+if (!venues.some(venue => venue.id === venueId)) venueId = "";
+const venueSets = new Map(venues.map(venue => [venue.id, new Set(venue.items)]));
+function activeVenueItems() {
+  const members = venueSets.get(venueId);
+  return members ? items.filter(item => members.has(item.id)) : items;
+}
+function examBeerFormats(item, selectedVenue = venueId) {
+  const formats = venues.filter(v => (!selectedVenue || v.id === selectedVenue) && venueSets.get(v.id).has(item.id))
+    .map(v => v.service?.[item.id]).filter(Boolean);
+  return [...new Set(formats.length ? formats : [venueData.metadata[item.id]?.serve].filter(Boolean))];
+}
+function venueSelector() {
+  return '<label class="venue-select"><span>Точка</span><select data-venue>' +
+    '<option value="">Все точки</option>' +
+    venues.map(v => '<option value="' + esc(v.id) + '"' + (v.id === venueId ? ' selected' : '') + '>' +
+      esc(v.name) + '</option>').join('') + '</select></label>';
+}
+document.addEventListener("change", event => {
+  if (!event.target.matches("select[data-venue]")) return;
+  venueId = event.target.value;
+  try { localStorage.setItem("bar-shelf.venue", venueId); } catch {}
+  subgroups = {};
+  render();
+});
+function servingGroup(item) {
+  if (item.category !== 'beer') return item.group;
+  const formats = examBeerFormats(item);
+  if (formats.length === 1) return formats.includes('draft') ? 'Разливное пиво' : 'Бутылочное пиво';
+  return formats.length > 1 ? 'Бутылочное и разливное' : item.group;
+}
 const app = document.querySelector("#content");
+for (const c of Object.values(categories)) c.count = items.filter(i => i.category === c.id).length;
 const idMap = new Map(items.map((item) => [item.id, item]));
-const oldGambiniId = "liqueur-4873be410";
-const gambini = items.filter((item) => item.name.startsWith("Gambini "));
-function currentIds(id) {
-  return id === oldGambiniId ? gambini.map((item) => item.id) : [id];
+const redirects = new Map(Object.entries(window.BOTTLE_REDIRECTS || {}));
+const retiredBottles = new Set(["liqueur-4873be410", ...(window.RETIRED_BOTTLES || [])]);
+function currentBottleId(id) {
+  const target = redirects.get(id) || id;
+  return idMap.has(target) ? target : null;
 }
 const icons = {
   catalog:
@@ -65,39 +103,63 @@ const navs = [
 const key = "jackson.study.v1";
 let progress = { review: [], ratings: {}, session: null };
 let memoryOnly = false;
+function ticketRanges(session) {
+  const count = session.ids.length;
+  const size = session.ticketSize;
+  let lengths = session.ticketLengths;
+  if (!Array.isArray(lengths) || !lengths.every(n => Number.isInteger(n) && n > 0 && n <= 10) ||
+      lengths.reduce((sum, n) => sum + n, 0) !== count) {
+    const uniform = Number.isInteger(size) && size > 0 && size <= 10 && count % size === 0 ? size : 1;
+    lengths = Array(count / uniform).fill(uniform);
+  }
+  let start = 0;
+  return lengths.map((length, i) => {
+    const range = {start, length, number: i + 1};
+    start += length;
+    return range;
+  });
+}
+function restoreSession(s) {
+  if (!s || !Array.isArray(s.ids) || !s.ids.length || !s.ids.every(id => typeof id === 'string') ||
+      !Number.isInteger(s.index) || s.index < 0 || s.index > s.ids.length ||
+      !Array.isArray(s.scores) || s.scores.length !== s.index ||
+      !s.scores.every(n => Number.isInteger(n) && n >= 0 && n <= 31)) return null;
+  const ids = [], ticketLengths = [], questionSlots = [];
+  for (const ticket of ticketRanges(s)) {
+    const chosen = new Set();
+    const before = ids.length;
+    for (let position = 0; position < ticket.length; position++) {
+      const index = ticket.start + position;
+      const id = currentBottleId(s.ids[index]);
+      // Keep every recorded score. Skip withdrawn questions and duplicate bottles
+      // created by a merge only in the unanswered part of this ticket.
+      if (index >= s.index && (!id || chosen.has(id))) {
+        if (index === s.index) { s.mask = 0; s.revealed = false; }
+        continue;
+      }
+      if (id) chosen.add(id);
+      ids.push(id || s.ids[index]);
+      questionSlots.push(s.questionSlots?.[index] ?? s.slots?.[position] ?? null);
+    }
+    if (ids.length > before) ticketLengths.push(ids.length - before);
+  }
+  if (!ids.length) return null;
+  return {...s, ids, ticketLengths, questionSlots, venue: s.venue ?? venueId,
+    mask: Number.isInteger(s.mask) ? s.mask & 31 : 0,
+    verdict: ["pass", "fail"].includes(s.verdict) ? s.verdict : null};
+}
 try {
   const saved = JSON.parse(localStorage.getItem(key) || "null");
   if (saved && typeof saved === "object") {
-    progress.review = Array.isArray(saved.review)
-      ? [...new Set(saved.review.flatMap(currentIds).filter((id) => idMap.has(id)))]
-      : [];
-    progress.ratings =
-      saved.ratings && typeof saved.ratings === "object" ? saved.ratings : {};
-    const s = saved.session;
-    if (
-      s &&
-      Array.isArray(s.ids) &&
-      s.ids.length &&
-      s.ids.every((id) => id === oldGambiniId || idMap.has(id)) &&
-      Number.isInteger(s.index) &&
-      s.index >= 0 &&
-      s.index <= s.ids.length &&
-      Array.isArray(s.scores) &&
-      s.scores.length === s.index &&
-      s.scores.every((n) => Number.isInteger(n) && n >= 0 && n <= 31)
-    ) {
-      s.mask = Number.isInteger(s.mask) ? s.mask & 31 : 0;
-      // Completed family-level answers keep their original result. A pending
-      // ticket now asks about one named bottle from the former assortment.
-      if (s.ids[s.index] === oldGambiniId) {
-        s.revealed = false;
-        s.mask = 0;
-      }
-      s.ids = s.ids.map((id, index) =>
-        index >= s.index && id === oldGambiniId ? gambini[0].id : id
-      );
-      progress.session = s;
+    if (Array.isArray(saved.review))
+      progress.review = [...new Set(saved.review.map(currentBottleId).filter(Boolean))];
+    for (const [oldId, score] of Object.entries(saved.ratings || {})) {
+      const id = currentBottleId(oldId);
+      if (id && Number.isInteger(score) && score >= 0 && score <= 31 &&
+          (oldId === id || !Object.hasOwn(progress.ratings, id))) progress.ratings[id] = score;
     }
+    progress.session = restoreSession(saved.session);
+    if (Array.isArray(saved.jacksonOrder)) progress.jacksonOrder = saved.jacksonOrder;
   }
 } catch {
   memoryOnly = true;
@@ -177,9 +239,10 @@ function photoFor(item) {
   return ownPhotos.get(item.id) || (item.photo ? artSrc(item.photo) : "");
 }
 function categoryTile(c) {
+  const shelf = activeVenueItems().filter(i => i.category === c.id);
   const member =
-    items.find((i) => i.id === c.cover && photoFor(i)) ||
-    items.find((i) => i.category === c.id && photoFor(i));
+    shelf.find((i) => i.id === c.cover && photoFor(i)) ||
+    shelf.find((i) => photoFor(i));
   return (
     '<a class="cat" href="#/category/' +
     c.id +
@@ -188,25 +251,23 @@ function categoryTile(c) {
     '<div class="catinfo"><h3>' +
     esc(c.name) +
     "</h3><span>" +
-    plural(c.count) +
+    plural(shelf.length) +
     "</span></div></a>"
   );
 }
 function home() {
-  const feature = items.find((i) => i.name === "Frapin VSOP Grande Champagne");
+  const shelf = activeVenueItems();
   const cats = Object.values(categories).filter(
-    (c) => !chosenFilter || c.family === chosenFilter,
+    (c) => shelf.some(i => i.category === c.id) && (!chosenFilter || c.family === chosenFilter),
   );
   return (
-    '<section class="hero"><div class="hero-copy"><div class="eyebrow">Тренажёр бармена</div><h1>Барная <em>полка</em></h1><p>Изучи бутылки из меню «Джексона» и потренируй устный ответ перед экзаменом.</p><div class="hero-actions"><a class="primary" href="#/exam">' +
+    '<section class="hero"><div class="hero-copy"><div class="eyebrow">Тренажёр бармена</div><h1>Барная <em>полка</em></h1><p>Выбери свою точку, изучи напитки из её меню и потренируй устный ответ перед экзаменом.</p><div class="hero-actions"><a class="primary" href="#/exam">' +
     icon("play") +
-    'Начать экзамен</a><button class="quiet" data-action="shelves">К категориям</button></div></div><a class="cover-caption" href="#/bottle/' +
-    feature.id +
-    '">Frapin VSOP · Коньяк</a></section><section id="shelves" class="section"><div class="sectionhead"><h2>Категории <span class="count">' +
-    Object.keys(categories).length +
+    'Начать экзамен</a><button class="quiet" data-action="shelves">К категориям</button></div></div></section><section id="shelves" class="section"><div class="sectionhead"><h2>Категории <span class="count">' +
+    cats.length +
     "</span></h2>" +
     finder() +
-    '</div><div class="filters" aria-label="Группа напитков">' +
+    '</div>' + venueSelector() + '<div class="filters" aria-label="Группа напитков">' +
     filters
       .map(
         (v, i) =>
@@ -231,14 +292,14 @@ function footer() {
   const missingCount = pendingPictures().length;
   return (
     '<div class="bottomline"><span>' +
-    plural(items.length) +
+    plural(activeVenueItems().length) +
     ' в учебной карте</span>' +
     (missingCount ? '<a href="#/photos">Фото для сверки · ' + missingCount + '</a>' : '') +
-    '<a href="#/install">На экран iPhone</a></div>'
+    '<a href="#/labels">Сверка этикеток</a><a href="#/books">Книги и источники</a><a href="#/install">На экран iPhone</a></div>'
   );
 }
 function pendingPictures() {
-  return items.filter((item) => !photoFor(item));
+  return activeVenueItems().filter((item) => !photoFor(item));
 }
 function picturesView() {
   const missing = pendingPictures();
@@ -246,13 +307,14 @@ function picturesView() {
   if (!missing.length)
     return title + '<div class="empty">У всех позиций есть фотография.</div>';
   return (
-    title + '<p class="pagelead">Этим позициям нужна фотография с читаемой этикеткой. Открой карточку и нажми «Добавить фото бутылки». Снимок появится в каталоге на этом устройстве.</p><p class="small">' +
+    title + '<p class="pagelead">Открой позицию, чтобы добавить снимок этикетки. Для разливного пива подойдёт маркировка крана или кега. Снимок появится в каталоге на этом устройстве.</p><p class="small">' +
     plural(missing.length) +
     "</p>" +
     '<div class="grid">' + missing.map(product).join("") + "</div>"
   );
 }
 function sources(entries) {
+  if (!entries?.length) return "";
   const list = entries.filter(
     (s, i, a) =>
       a.findIndex((v) => (v.url || v.title) === (s.url || s.title)) === i,
@@ -304,12 +366,17 @@ function theory(c) {
     topic(2, prose(c.regions))
   );
 }
+function isDraftOnly(item) {
+  if (item?.category !== "beer") return false;
+  const formats = examBeerFormats(item);
+  return formats.length === 1 && formats[0] === "draft";
+}
 function productArt(item, detail = false) {
   const frame = detail ? "detailart" : "art";
   const url = item && photoFor(item);
   if (!url) {
     return '<div class="' + frame + ' no-photo"><span>' + icon("book") +
-      "<small>Нужно фото этикетки</small></span></div>";
+      "<small>" + (isDraftOnly(item) ? "Разливное пиво · фото крана" : "Нужно фото этикетки") + "</small></span></div>";
   }
   return '<div class="' + frame + ' shelf-art photo-art" style="--tone:' +
     esc(categories[item.category].tone) + '"><img class="shelf-photo bottle-photo" alt="' +
@@ -335,13 +402,13 @@ function product(item) {
   );
 }
 function categoryView(c) {
-  const all = items.filter((x) => x.category === c.id),
-    groups = [...new Set(all.map((i) => i.group).filter(Boolean))];
+  const all = activeVenueItems().filter((x) => x.category === c.id),
+    groups = [...new Set(all.map(servingGroup).filter(Boolean))];
   const group = subgroups[c.id] || "";
   const subset = group
-    ? all.filter((x) => (x.group || "Остальные") === group)
+    ? all.filter((x) => (servingGroup(x) || "Остальные") === group)
     : all;
-  if (groups.length && all.some((x) => !x.group)) groups.push("Остальные");
+  if (groups.length && all.some((x) => !servingGroup(x))) groups.push("Остальные");
   return (
     crumb(esc(c.name)) +
     '<div class="pagehero"><div><div class="eyebrow">Категория</div><h1 class="title">' +
@@ -353,7 +420,7 @@ function categoryView(c) {
     '">' +
     icon("exam") +
     'Экзамен по категории</a></div></div><details class="theory"><summary>Конспект по категории</summary>' +
-    theory(c) +
+    categoryReading(c) +
     sources(c.sources) +
     "</details>" +
     (groups.length > 1
@@ -393,6 +460,7 @@ function bottle(item) {
   const refs = [
     ...item.lesson.sources,
     ...item.sources,
+    ...bottleMenuSources(item),
     ...(item.photoSource && !ownPhotos.has(item.id)
       ? [{ title: "Источник фотографии", url: item.photoSource }]
       : []),
@@ -421,7 +489,8 @@ function bottle(item) {
     '<div class="origin">' +
     icon("pin") +
     esc(item.origin) +
-    '</div><div class="actions"><button class="primary" data-test-one="' +
+    '</div><p class="small">' + esc(venues.filter(v => venueSets.get(v.id).has(item.id)).map(v => v.name).join(' · ')) +
+    '</p><div class="actions"><button class="primary" data-test-one="' +
     item.id +
     '">' +
     icon("exam") +
@@ -432,16 +501,19 @@ function bottle(item) {
     '">' +
     icon(saved ? "check" : "repeat") +
     (saved ? "В повторении" : "В повторение") +
-    '</button></div></div></aside><div><section class="contentcard"><h2>Об этой бутылке</h2>' +
+    '</button></div></div></aside><div>' +
+    (item.dossier?.length ? '<section class="contentcard bottle-dossier"><h2>Подробный разбор</h2>' +
+      dossierNotes(item) + '</section>' : '') +
+    '<section class="contentcard"><h2>Ответ по билету</h2>' +
     (item.uncertain
       ? '<div class="note">Уточни версию по этикетке на смене.</div>'
       : "") +
     theory(item.lesson) +
     topic(3, prose(item.history)) +
     topic(4, factList(item.facts)) +
-    sources(refs) +
+    bottleReading(item) + sources(refs) +
     '</section><details class="theory"><summary>Конспект по категории · ' + esc(c.name) +
-    '</summary>' + theory(c) + sources(c.sources) + '</details></div></div>'
+    '</summary>' + categoryReading(c) + sources(c.sources) + '</details></div></div>'
   );
 }
 function photoControl(item) {
@@ -452,7 +524,7 @@ function photoControl(item) {
       ? "Заменить своё фото"
       : item.photo
         ? "Фото с моей полки"
-        : "Добавить фото бутылки") +
+        : isDraftOnly(item) ? "Добавить фото крана" : "Добавить фото бутылки") +
     '<input type="file" accept="image/*" data-local-photo="' +
     item.id +
     '"></label>'
@@ -508,8 +580,11 @@ function loadLocalPhotos() {
       cursor.onsuccess = () => {
         const c = cursor.result;
         if (c) {
-          if (idMap.has(c.key) && c.value instanceof Blob)
-            ownPhotos.set(c.key, URL.createObjectURL(c.value));
+          const id = currentBottleId(c.key);
+          if (id && c.value instanceof Blob && (id === c.key || !ownPhotos.has(id))) {
+            if (ownPhotos.has(id)) URL.revokeObjectURL(ownPhotos.get(id));
+            ownPhotos.set(id, URL.createObjectURL(c.value));
+          }
           c.continue();
         }
       };
@@ -550,14 +625,15 @@ function norm(s) {
 }
 function searchResults(q) {
   const words = norm(q).split(" ").filter(Boolean);
-  const result = items.filter((i) => {
+  const result = activeVenueItems().filter((i) => {
     const blob = norm(
       [
         i.name,
         i.menuName,
+        ...(i.aliases || []),
         i.style,
         i.origin,
-        i.group,
+        servingGroup(i),
         categories[i.category].name,
       ].join(" "),
     );
@@ -585,42 +661,59 @@ function searchPage() {
     "</div>"
   );
 }
-function options(cats, sel) {
-  return (
-    '<option value="">Вся барная карта</option>' +
-    cats
-      .map(
-        (c) =>
-          '<option value="' +
-          c.id +
-          '" ' +
-          (c.id === sel ? "selected" : "") +
-          ">" +
-          esc(c.name) +
-          " · " +
-          c.count +
-          "</option>",
-      )
-      .join("")
-  );
+const examGroups = [
+  { key: "spirits", name: "Крепкие напитки", count: 3 },
+  { key: "aperitif", name: "Вермут, портвейн, херес, ликёр, биттер или настойка", count: 1 },
+  { key: "white", name: "Белое тихое вино", count: 1 },
+  { key: "red", name: "Красное тихое вино", count: 1 },
+  { key: "champagne", name: "Шампанское", count: 1 },
+  { key: "sparkling", name: "Прочее игристое вино", count: 1 },
+  { key: "packaged", name: "Бутылочное или баночное пиво", count: 1 },
+  { key: "draft", name: "Разливное пиво", count: 1 },
+];
+function examGroup(item) {
+  const {category} = item;
+  if (categories[category].family === 1 || (category === "bitter" && /абсент/i.test(item.style))) return "spirits";
+  if (["vermouth", "fortified", "liqueur", "bitter", "tincture"].includes(category)) return "aperitif";
+  if (category === "champagne" || category === "sparkling") return category;
+  if (category === "wine") return window.VENUE_DATA?.metadata?.[item.id]?.color;
+}
+function examAssortment() {
+  return activeVenueItems().filter(i => !window.VENUE_DATA?.metadata?.[i.id]?.nonAlcoholic);
+}
+function examPools(assortment) {
+  const byGroup = new Map(examGroups.map(group => [group.key, []]));
+  for (const item of new Map(assortment.map(item => [item.id, item])).values()) {
+    if (window.VENUE_DATA?.metadata?.[item.id]?.nonAlcoholic) continue;
+    if (item.category === "beer") {
+      for (const format of new Set(examBeerFormats(item))) byGroup.get(format)?.push(item);
+    } else {
+      byGroup.get(examGroup(item))?.push(item);
+    }
+  }
+  // Reserve the only draft beer if that same product is sold in bottles, too.
+  const draft = byGroup.get("draft");
+  if (draft.length === 1) byGroup.set("packaged", byGroup.get("packaged").filter(i => i.id !== draft[0].id));
+  return examGroups.map(group => ({...group, pool: byGroup.get(group.key)}));
 }
 function examSetup(sel) {
-  const ongoing =
-    progress.session && progress.session.index < progress.session.ids.length;
-  return (
-    '<div class="narrow">' +
-    crumb("Экзамен") +
-    '<div class="eyebrow">Устная тренировка</div><h1 class="title">Экзамен у стойки</h1><p class="pagelead">Тебе выпадет бутылка из меню. Ответь вслух, открой разбор и отметь, что удалось вспомнить.</p>' +
-    (ongoing
-      ? '<div class="note">Есть незаконченная тренировка. <a class="quiet" href="#/exam/ticket">Продолжить</a></div>'
-      : "") +
-    '<form class="contentcard setup" id="examform"><label class="field">Какие позиции повторим?<select name="category">' +
-    options(Object.values(categories), sel) +
-    '</select></label><label class="field">Билетов в тренировке<select name="length"><option value="1">Один билет</option><option value="3">Три билета</option><option value="5" selected>Пять билетов</option><option value="10">Десять билетов</option></select></label><p class="small" id="available"></p><button class="primary" type="submit">' +
-    icon("play") +
-    (ongoing ? "Начать новую тренировку" : "Вытянуть билет") +
-    "</button></form></div>"
+  const session = progress.session;
+  const ongoing = session && session.index < session.ids.length;
+  const localItems = examAssortment();
+  const options = Object.values(categories).filter(c => localItems.some(i => i.category === c.id)).map(c =>
+    '<option value="' + esc(c.id) + '" ' + (sel === c.id ? "selected" : "") + '>' + esc(c.name) + '</option>'
   );
+  return '<div class="narrow">' + crumb("Экзамен") +
+    '<h1 class="title">Устный экзамен</h1><p class="pagelead">Ответь вслух по каждой позиции. После ответа экзаменатор открывает разбор и отмечает, какие пункты прозвучали.</p>' +
+    (session ? '<div class="note"><a class="quiet" href="#/exam/ticket">' +
+      (ongoing ? "Продолжить начатый экзамен" : "Открыть последний результат") + '</a></div>' : "") +
+    venueSelector() + '<form class="contentcard setup" id="examform">' +
+    '<label class="field">Формат<select name="category"><option value="">Экзамен по меню точки</option>' +
+    (options.length ? '<optgroup label="Тренировка по одной категории">' + options.join("") + '</optgroup>' : '') +
+    '</select></label><label class="field"><span id="exam-count-label">Количество билетов</span><select name="length">' +
+    [1,2,3,4,5].map(n => '<option value="' + n + '">' + n + '</option>').join("") +
+    '</select></label><div id="available"></div><button class="primary" type="submit">' + icon("play") +
+    (ongoing ? "Начать новый экзамен" : "Начать") + '</button></form></div>';
 }
 function shuffle(a) {
   for (let i = a.length - 1; i > 0; i--) {
@@ -629,12 +722,65 @@ function shuffle(a) {
   }
   return a;
 }
-function startExam(pool, n) {
-  const ids = shuffle([...new Set(pool.flatMap(currentIds))]).slice(0, n);
+function openExam(ids, slots = null) {
   if (!ids.length) return;
-  progress.session = { ids, index: 0, scores: [], revealed: false, mask: 0 };
+  progress.session = { ids, index: 0, venue: venueId, ticketSize: slots?.length || 1, slots, scores: [], revealed: false, mask: 0, verdict: null };
   save();
   goto("/exam/ticket");
+}
+function startExam(pool, n) {
+  const ids = shuffle([...new Set(pool.map(currentBottleId).filter(Boolean))]).slice(0, n);
+  openExam(ids);
+}
+function startMenuExam(assortment, count, allowPartial) {
+  if (!Number.isInteger(count) || count < 1 || count > 5) return;
+  const menuExam = venues.find(v => v.id === venueId)?.menuExam;
+  if (menuExam) {
+    const {tickets, slots} = menuExam;
+    let order = progress.jacksonOrder;
+    if (!Array.isArray(order) || order.length !== tickets.length || new Set(order).size !== tickets.length ||
+        !order.every(i => Number.isInteger(i) && i >= 0 && i < tickets.length)) {
+      order = shuffle(tickets.map((_, i) => i));
+    }
+    const ids = [];
+    for (let i = 0; i < count; i++) {
+      const next = order.shift();
+      ids.push(...tickets[next]);
+      order.push(next);
+    }
+    progress.jacksonOrder = order;
+    openExam(ids, slots);
+    return;
+  }
+  const groups = examPools(assortment);
+  if (!allowPartial && groups.some(g => g.pool.length < g.count)) return;
+  const uses = new Map();
+  const ids = [];
+  for (let ticket = 0; ticket < count; ticket++) {
+    const chosen = new Set();
+    for (const group of groups) {
+      // Draw the least-used bottles first. Shuffle ties so the next exam is fresh.
+      const candidates = shuffle(group.pool.filter(item => !chosen.has(item.id)));
+      candidates.sort((a, b) => (uses.get(a.id) || 0) - (uses.get(b.id) || 0));
+      let draw = candidates;
+      if (group.key === "spirits") {
+        const kinds = new Set();
+        const diverse = candidates.filter(item => {
+          if (kinds.has(item.category)) return false;
+          kinds.add(item.category);
+          return true;
+        });
+        draw = [...diverse, ...candidates.filter(item => !diverse.includes(item))];
+      }
+      for (const item of draw.slice(0, group.count)) {
+        ids.push(item.id);
+        chosen.add(item.id);
+        uses.set(item.id, (uses.get(item.id) || 0) + 1);
+      }
+    }
+  }
+  const slots = groups.flatMap(g => Array(Math.min(g.count, g.pool.length)).fill(g.key));
+  openExam(ids, slots);
 }
 function answerParts(item) {
   const c = item.lesson;
@@ -652,6 +798,16 @@ function examTicket() {
   if (s.index >= s.ids.length) return results(s);
   const item = idMap.get(s.ids[s.index]),
     parts = s.revealed ? answerParts(item) : [];
+  const tickets = ticketRanges(s);
+  const ticket = tickets.find(t => s.index < t.start + t.length);
+  const position = s.index - ticket.start + 1;
+  let slotKey = s.questionSlots?.[s.index] ?? s.slots?.[position - 1];
+  if (item.category === "beer" && slotKey) {
+    const formats = examBeerFormats(item, s.venue);
+    if (formats.length === 1) slotKey = formats[0];
+  }
+  const slot = examGroups.find(g => g.key === slotKey);
+  const categoryLabel = item.category === "beer" && slot ? slot.name : categories[item.category].name;
   const prompt = s.revealed
     ? '<h2>Что прозвучало в ответе?</h2><p class="small">Отметь пункты, которые вспомнил до подсказки. Для последнего достаточно одного факта.</p><div class="checklist">' +
       labels
@@ -670,8 +826,8 @@ function examTicket() {
         .join("") +
       '</div><div class="actions"><button class="primary" data-action="grade">' +
       (s.index + 1 === s.ids.length
-        ? "Завершить тренировку"
-        : "Следующий билет") +
+        ? "Завершить экзамен"
+        : position === ticket.length ? "Следующий билет" : "Следующая позиция") +
       "</button></div>"
     : '<h2>Расскажи о бутылке</h2><ol class="prompts">' +
       questions.map((q) => "<li>" + q + "</li>").join("") +
@@ -682,19 +838,17 @@ function examTicket() {
     '<div class="narrow">' +
     crumb('<a href="#/exam">Экзамен</a>', "Билет") +
     '<div class="examhead"><span>Билет ' +
-    (s.index + 1) +
-    " из " +
-    s.ids.length +
-    '</span><span>Устный ответ</span></div><div class="track"><span style="width:' +
+    ticket.number + (s.venue === "jackson" && s.slots ? "" : " из " + tickets.length) +
+    '</span><span>Позиция ' + position + ' из ' + ticket.length + '</span></div><div class="track"><span style="width:' +
     ((s.index + 1) / s.ids.length) * 100 +
     '%"></span></div><div class="exam-question">' +
     productArt(item, true) +
     '<div><div class="eyebrow">' +
-    esc(categories[item.category].name) +
+    esc(categoryLabel) +
     "</div><h1>" +
     esc(item.name) +
     '</h1></div></div><div class="contentcard">' +
-    prompt +
+    prompt + (s.revealed && item.dossier?.length ? '<details class="reading exam-dossier"><summary>Подробный разбор этой позиции</summary>' + dossierNotes(item) + '</details>' : '') +
     "</div></div>"
   );
 }
@@ -716,47 +870,43 @@ function grade() {
   save();
   render(true);
 }
+function missedBottles(session) {
+  return session.ids.filter((id, i) => idMap.has(id) && session.scores[i] !== 31);
+}
 function results(s) {
-  const total = s.scores.reduce((a, m) => a + bits(m), 0),
-    miss = labels.filter((_, i) => s.scores.some((m) => !(m & (1 << i))));
-  return (
-    '<div class="narrow">' +
-    crumb("Итоги") +
-    '<div class="eyebrow">Тренировка завершена</div><h1 class="title">' +
-    total +
-    " из " +
-    s.ids.length * 5 +
-    '</h1><p class="pagelead">Столько пунктов ты вспомнил по своей оценке.</p><div class="contentcard"><h2>Твои билеты</h2><ul class="results">' +
-    s.ids
-      .map(
-        (id, i) =>
-          '<li><a href="#/bottle/' +
-          id +
-          '">' +
-          esc(id === oldGambiniId ? "Gambini в ассортименте" : idMap.get(id).name) +
-          "</a><span>" +
-          bits(s.scores[i]) +
-          " / 5</span></li>",
-      )
-      .join("") +
-    "</ul>" +
-    (miss.length
-      ? '<p class="small">Темы для повторения: ' +
-        miss.map((v) => v.toLowerCase()).join(", ") +
-        ".</p>"
-      : '<p class="small">В каждом билете прозвучали все пять пунктов.</p>') +
-    '<div class="actions">' +
-    (miss.length
-      ? '<button class="primary" data-action="retry">Повторить сложные билеты</button>'
-      : "") +
-    '<a class="secondary" href="#/exam">Новая тренировка</a></div></div></div>'
-  );
+  const total = s.scores.reduce((sum, mask) => sum + bits(mask), 0);
+  const max = s.ids.length * labels.length;
+  const percent = Math.round(100 * total / max);
+  const retryIds = missedBottles(s);
+  const tickets = ticketRanges(s).map(ticket => {
+    const rows = s.ids.slice(ticket.start, ticket.start + ticket.length).map((id, offset) => {
+      const item = idMap.get(id);
+      const title = item ? '<a href="#/bottle/' + esc(id) + '">' + esc(item.name) + '</a>' :
+        '<span>Позиция из прежнего меню</span>';
+      return '<li>' + title + '<span>' + bits(s.scores[ticket.start + offset]) + ' / ' + labels.length + '</span></li>';
+    });
+    return '<details class="exam-breakdown"><summary>Билет ' + ticket.number +
+      '</summary><ul class="results">' + rows.join('') + '</ul></details>';
+  });
+  const verdicts = [["pass","Сдал"], ["fail","Не сдал"]];
+  const verdict = verdicts.find(([id]) => id === s.verdict);
+  return '<div class="narrow">' + crumb("Итоги") + '<h1 class="title">Итоги экзамена</h1>' +
+    '<section class="contentcard"><h2>Рейтинг по ответам</h2><strong class="exam-percent">' + percent +
+    '%</strong><p>Отмечено ' + total + ' из ' + max + ' пунктов ответа.</p>' +
+    tickets.join('') + '</section><section class="contentcard"><h2>Решение экзаменатора</h2>' +
+    '<p class="small">Экзаменатор выставляет итог после устного ответа.</p><div class="actions">' +
+    verdicts.map(([id,text]) => '<button class="secondary" data-verdict="' + id + '" aria-pressed="' +
+      (s.verdict === id) + '">' + text + '</button>').join('') +
+    '</div><p class="exam-verdict" role="status">' + (verdict ? verdict[1] : 'Решение ещё не выставлено') +
+    '</p></section><div class="actions">' +
+    (retryIds.length ? '<button class="secondary" data-action="retry">Повторить сложные позиции</button>' : '') +
+    '<a class="primary" href="#/exam">Новый экзамен</a></div></div>';
 }
 function installPage() {
   return (
     '<div class="narrow">' +
     crumb("На экран iPhone") +
-    '<h1 class="title">На экран iPhone</h1><div class="contentcard"><h2>Добавить приложение</h2><ol class="note-list"><li>Открой ссылку на тренажёр в Safari и войди в аккаунт, если появится запрос.</li><li>В меню Safari нажми «Поделиться», затем «На экран „Домой“».</li><li>Если видишь переключатель «Открыть как веб-приложение», включи его и нажми «Добавить».</li></ol><p>Открой приложение с новой иконки при подключении к интернету, чтобы загрузить карточки и изображения.</p><p class="appstate" id="offline-state" role="status"></p><p class="small">Прогресс сохраняется на этом устройстве. Тренируйся из одной и той же иконки, чтобы все отметки были вместе.</p></div></div>'
+    '<h1 class="title">На экран iPhone</h1><div class="contentcard"><h2>Добавить приложение</h2><ol class="note-list"><li>Открой ссылку на тренажёр в Safari.</li><li>В меню Safari нажми «Поделиться», затем «На экран „Домой“».</li><li>Если видишь переключатель «Открыть как веб-приложение», включи его и нажми «Добавить».</li></ol><p>Открой приложение с новой иконки при подключении к интернету, чтобы загрузить карточки и изображения.</p><p class="appstate" id="offline-state" role="status"></p><p class="small">Прогресс сохраняется на этом устройстве. Тренируйся из одной и той же иконки, чтобы все отметки были вместе.</p></div></div>'
   );
 }
 let offlineState = "Проверяю доступность офлайн…";
@@ -768,13 +918,32 @@ function setOffline(t) {
 function updateLength() {
   const f = document.querySelector("#examform");
   if (!f) return;
-  const cat = f.elements.category.value,
-    n = Number(f.elements.namedItem("length").value),
-    available = cat ? categories[cat].count : items.length;
-  document.querySelector("#available").textContent =
-    "В этой тренировке " +
-    plural(Math.min(n, available), ["билет", "билета", "билетов"]) +
-    ". Бутылки не повторяются.";
+  const cat = f.elements.category.value;
+  const count = Number(f.elements.namedItem("length").value);
+  const assortment = examAssortment();
+  const available = f.querySelector("#available");
+  const button = f.querySelector('button[type="submit"]');
+  const menuExam = venues.find(v => v.id === venueId)?.menuExam;
+  f.querySelector("#exam-count-label").textContent = cat ? "Количество позиций" : menuExam ? "Билетов в этой попытке" : "Количество билетов";
+  if (cat) {
+    const n = Math.min(count, assortment.filter(i => i.category === cat).length);
+    available.innerHTML = '<p class="small">В тренировке ' + plural(n) + '.</p>';
+    button.disabled = !n;
+    return;
+  }
+  const groups = menuExam ? examGroups.map(g => ({...g, count: menuExam.slots.filter(key => key === g.key).length})).filter(g => g.count) : examPools(assortment);
+  const size = menuExam ? menuExam.slots.length : groups.reduce((sum, g) => sum + Math.min(g.count, g.pool.length), 0);
+  const limited = menuExam ? [] : groups.filter(g => g.count > g.pool.length);
+  const allowPartial = !!f.elements.partial?.checked;
+  const shortage = limited.map(g => esc(g.name) + ' (' + g.pool.length + ' из ' + g.count + ')').join(' · ');
+  available.innerHTML = '<p>В каждом билете</p><ul class="exam-composition">' +
+    groups.map(g => '<li>' + g.count + ' × ' + esc(g.name) + '</li>').join('') + '</ul>' +
+    (limited.length ? '<div class="note">В меню недостаточно позиций для полного билета. ' + shortage +
+      '.</div>' + (size ? '<label class="exam-partial"><input type="checkbox" name="partial" ' +
+      (allowPartial ? 'checked' : '') + '> Составить сокращённые билеты по доступным позициям</label>' : '') : '') +
+    '<p class="small">' + (menuExam ? 'В этой попытке ' : plural(count, ["билет","билета","билетов"]) + ' · всего ') +
+    plural(count * size) + '.</p>';
+  button.disabled = !size || (!!limited.length && !allowPartial);
 }
 function render(toTop = false) {
   const p = currentPath(),
@@ -783,24 +952,27 @@ function render(toTop = false) {
   if (!kind) html = home();
   else if (kind === "category" && categories[id])
     html = categoryView(categories[id]);
-  else if (kind === "bottle" && id === oldGambiniId)
-    html = crumb('<a href="#/category/liqueur">Ликёры</a>', "Gambini") +
-      '<h1 class="title">Gambini</h1><div class="grid">' +
-      gambini.map(product).join("") + "</div>";
-  else if (kind === "bottle" && idMap.has(id)) html = bottle(idMap.get(id));
+  else if (kind === "bottle" && currentBottleId(id)) {
+    const current = currentBottleId(id);
+    if (current !== id) location.replace("#/bottle/" + current);
+    html = bottle(idMap.get(current));
+  } else if (kind === "bottle" && retiredBottles.has(id)) {
+    html = '<div class="empty"><h1 class="subtitle">Позиция удалена из меню</h1><a class="quiet" href="#/">К каталогу</a></div>';
+  }
   else if (kind === "exam")
     html = id === "ticket" ? examTicket() : examSetup(id);
   else if (kind === "review") html = review();
   else if (kind === "search") html = searchPage();
   else if (kind === "install") html = installPage();
+  else if (kind === "books") html = bookShelf();
+  else if (kind === "labels") html = labelsPage();
   else if (kind === "photos") html = picturesView();
   else
     html =
       '<div class="empty"><h1 class="subtitle">Карточка не найдена</h1><a class="quiet" href="#/">К каталогу</a></div>';
   app.innerHTML = html;
   markNav(p);
-  document.title =
-    (app.querySelector("h1")?.textContent || "Каталог") + " · Джексон";
+  document.title = kind ? (app.querySelector("h1")?.textContent || "Каталог") + " · Барная полка" : "Барная полка";
   updateLength();
   setOffline(offlineState);
   if (memoryOnly && !app.querySelector(".memory-note"))
@@ -879,7 +1051,7 @@ document.addEventListener("click", (e) => {
   if (d.action === "retry") {
     const s = progress.session;
     startExam(
-      s.ids.filter((_, i) => s.scores[i] !== 31),
+      missedBottles(s),
       s.ids.length,
     );
     return;
@@ -888,6 +1060,16 @@ document.addEventListener("click", (e) => {
     progress.session.revealed = true;
     save();
     render(true);
+    return;
+  }
+  if (d.verdict === "pass" || d.verdict === "fail") {
+    const s = progress.session;
+    if (s && s.index === s.ids.length) {
+      s.verdict = d.verdict;
+      save();
+      render();
+      app.querySelector('[data-verdict="' + d.verdict + '"]')?.focus({preventScroll: true});
+    }
     return;
   }
   if (d.action === "grade") grade();
@@ -904,7 +1086,9 @@ document.addEventListener("change", (e) => {
       : progress.session.mask & ~bit;
     save();
   }
-  if (e.target.closest("#examform")) updateLength();
+  if (e.target.name === "partial" && e.target.form?.id === "examform") {
+    e.target.form.querySelector('button[type="submit"]').disabled = !e.target.checked;
+  } else if (e.target.closest("#examform")) updateLength();
 });
 document.addEventListener("input", (e) => {
   if (e.target.id === "lookup") {
@@ -915,12 +1099,12 @@ document.addEventListener("input", (e) => {
 document.addEventListener("submit", (e) => {
   if (e.target.id === "examform") {
     e.preventDefault();
-    const f = e.target.elements,
-      cat = f.category.value;
-    startExam(
-      items.filter((i) => !cat || i.category === cat).map((i) => i.id),
-      Number(f.namedItem("length").value),
-    );
+    const f = e.target.elements;
+    const cat = f.category.value;
+    const n = Number(f.namedItem("length").value);
+    const assortment = examAssortment();
+    if (cat) startExam(assortment.filter(i => i.category === cat).map(i => i.id), n);
+    else startMenuExam(assortment, n, !!f.partial?.checked);
   }
 });
 window.addEventListener("hashchange", () => render(true));
